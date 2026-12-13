@@ -3,8 +3,16 @@ on:
   push:
   workflow_dispatch:
     inputs:
+      publish:
+        description: "Publish a release"
+        type: boolean
+        default: false
       tag:
-        description: "Version to publish, for example v2.8 (leave empty to only build)"
+        description: "Version, e.g. v4.27 (empty = one up from the latest release)"
+        required: false
+        default: ""
+      changes:
+        description: "What changed (separate items with ;)"
         required: false
         default: ""
 permissions:
@@ -20,6 +28,30 @@ jobs:
           java-version: 17
       - name: Unpack project
         run: unzip -q Kauncher.zip
+      - name: Set the version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          PUBLISH: ${{ github.event.inputs.publish == 'true' || github.event.inputs.tag != '' || startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          G=Kauncher/app/build.gradle.kts
+          APP=$(grep -oP 'versionName = "\K[^"]+' $G)
+          LAST=$(gh release list --limit 100 --json tagName -q '.[].tagName' | sed -n 's/^v//p' | sort -V | tail -1)
+          NAME=${LAST:-$APP}
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then NAME=${GITHUB_REF_NAME#v}
+          elif [ -n "$INPUT_TAG" ]; then NAME=${INPUT_TAG#v}
+          elif [ "$PUBLISH" = true ] && [ -n "$LAST" ]; then NAME="${LAST%.*}.$(( ${LAST##*.} + 1 ))"
+          fi
+          if ! [[ "$NAME" =~ ^[0-9]+\.[0-9]+$ ]]; then echo "Use a version like v4.27"; exit 1; fi
+          if [ "$PUBLISH" = true ] && [ -n "$LAST" ]; then
+            if [ "$NAME" = "$LAST" ] || [ "$(printf '%s\n%s\n' "$LAST" "$NAME" | sort -V | tail -1)" != "$NAME" ]; then
+              echo "v$NAME must be newer than the latest release v$LAST"; exit 1
+            fi
+          fi
+          CODE=$(( ${NAME%.*} * 10000 + ${NAME#*.} * 10 ))
+          sed -i "s/versionName = \"[^\"]*\"/versionName = \"$NAME\"/; s/versionCode = [0-9]*/versionCode = $CODE/" $G
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          echo "PUBLISH=$PUBLISH" >> "$GITHUB_ENV"
       - name: Prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -49,17 +81,36 @@ jobs:
           name: kauncher-apk
           path: Kauncher.apk
 
-      # Publishing: runs only when you push a tag like v2.8, or type a version into "Run workflow".
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          CHANGES: ${{ github.event.inputs.changes }}
+          BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          NAME=$(grep -oP 'versionName = "\K[^"]+' Kauncher/app/build.gradle.kts)
-          if [ "$TAG" != "v$NAME" ]; then
-            echo "Tag $TAG does not match the app version v$NAME. Change versionName in the app, or use tag v$NAME."
-            exit 1
-          fi
-          gh release create "$TAG" Kauncher.apk \
-            --target "$GITHUB_SHA" --title "Kauncher TEST $NAME" --generate-notes --latest
+          gh release create "v$NAME" Kauncher.apk --target "$GITHUB_SHA" --title "Kauncher TEST $NAME" \
+            --notes "$(echo "${CHANGES:-Small fixes and improvements.}" | tr ';' '\n' | sed 's/^ */- /')" --latest
+          cp Kauncher.apk "$RUNNER_TEMP/Kauncher.apk"
+          git fetch origin "$BRANCH" && git checkout -f "$BRANCH" && git reset --hard "origin/$BRANCH"
+          python3 - <<'PY'
+          import os, re, html
+          name = os.environ["NAME"]
+          items = [i.strip() for i in (os.environ.get("CHANGES") or "Small fixes and improvements.").split(";") if i.strip()]
+          s = open("index.html", encoding="utf-8").read()
+          s = re.sub(r"(Kauncher |Version )\d+\.\d+(?= ·|</span>)", lambda m: m[1] + name, s)
+          start = s.index('id="site-page-changelog"')
+          at = s.index('<div class="space-y-4">', start) + len('<div class="space-y-4">')
+          rest = s[at:].replace('<span class="text-emerald-500">CURRENT</span>', "", 1)
+          li = "".join(f"<li>{html.escape(i)}</li>" for i in items)
+          entry = f'''
+          <article class="p-6 rounded-3xl bg-white dark:bg-surface-900 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
+          <div class="flex items-center justify-between text-xs font-mono text-zinc-400"><span>VERSION {name}</span><span class="text-emerald-500">CURRENT</span></div>
+          <ul class="list-disc list-inside text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 space-y-1">{li}</ul>
+          </article>'''
+          open("index.html", "w", encoding="utf-8").write(s[:at] + entry + rest)
+          PY
+          (cd "$RUNNER_TEMP" && sha256sum Kauncher.apk) > sha256.txt
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add index.html sha256.txt
+          git commit -m "Changelog for v$NAME" && git push origin "$BRANCH"
