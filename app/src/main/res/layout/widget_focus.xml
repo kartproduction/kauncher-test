@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:gravity="center_vertical"
+    android:orientation="vertical"
+    android:padding="16dp">
+    <TextView
+        android:id="@+id/w_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Focus today"
+        android:textColor="@color/widget_mute"
+        android:textSize="12sp" />
+    <TextView
+        android:id="@+id/w_today"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-light"
+        android:text="0 min"
+        android:textColor="@color/widget_ink"
+        android:textSize="30sp" />
+    <TextView
+        android:id="@+id/w_streak"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="No streak yet"
+        android:textColor="@color/widget_accent"
+        android:textSize="13sp" />
+</LinearLayout>
